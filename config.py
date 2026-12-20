@@ -12,9 +12,10 @@ MONGO_DB = os.getenv("MONGO_DB", "dotbhai_injector")
 DEFAULT_DEVICE_NAME = "@FREEOTPPANNELS 🔥"
 DEFAULT_SENDER = "@FREEOTPPANNELS 🔥"
 
+# UPDATED MESSAGE
 DEFAULT_MESSAGE = (
-    "𝗙𝗥𝗘𝗘 𝗦𝗠𝗠 𝗣𝗔𝗡𝗡𝗘𝗟𝗦 𝗛𝗘𝗥𝗘✅\n"
-    "𝗝𝗢𝗜𝗡 𝗡𝗢𝗪 𝗢𝗡 𝗧𝗚 𝗙𝗢𝗥 𝗠𝗢𝗥𝗘 - @FREEOTPPANNELS 🔥"
+    "𝗙𝗥𝗘𝗘 𝗦𝗠𝗠 𝗣𝗔𝗡𝗡𝗘𝗟𝗦 𝗛𝗘𝗥𝗘✅\n\n"
+    "𝗝𝗢𝗜𝗡 𝗡𝗢𝗪 𝗢𝗡 𝗧𝗚 - @FREEOTPPANNELS 🔥"
 )
 
 INJECT_INTERVAL = int(os.getenv("INJECT_INTERVAL", "60"))
