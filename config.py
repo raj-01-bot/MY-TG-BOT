@@ -6,10 +6,8 @@ load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or "0")
 
-MONGO_URI = os.getenv(
-    "MONGO_URI",
-    "mongodb+srv://rjhatu932_db_user:G7OSpnxdu3Ul179d@cluster0.6olvyyn.mongodb.net/dotbhai_injector?retryWrites=true&w=majority&appName=Cluster0",
-)
+# Mongo creds come ONLY from env
+MONGO_URI = os.getenv("MONGO_URI", "")
 MONGO_DB = os.getenv("MONGO_DB", "dotbhai_injector")
 
 DEFAULT_DEVICE_NAME = "@FREEOTPPANNELS 🔥"
