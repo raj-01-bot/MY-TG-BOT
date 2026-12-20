@@ -12,9 +12,8 @@ DEFAULT_DEVICE_NAME = "@FREEOTPPANNELS 🔥"
 DEFAULT_SENDER = "@FREEOTPPANNELS JOIN NOW😎"
 
 DEFAULT_MESSAGE = (
-    "𝗙𝗜𝗥𝗘𝗕𝗔𝗦𝗘 𝗢𝗪𝗡𝗘𝗥 - @FREEOTPPANNELS🔥 \n"
-    "𝗝𝗢𝗜𝗡 𝗧𝗚 𝗙𝗢𝗥 𝗠𝗢𝗥𝗘📢\n\n\n"
-    "𝗬𝗲 𝗺𝗮𝘀𝘀𝗮𝗴𝗲 𝗯𝗼𝘁 𝗸𝗮 𝗽𝘆 𝗯𝗮𝗻𝗮 𝗸𝗿 𝗱𝗼 𝗿𝗲𝗻𝗱𝗲𝗿 𝗽𝗲𝗿 𝗲𝗮𝘀𝘆 𝘄𝗼𝗿𝗸 𝗸𝗿𝗲"
+    "𝗙𝗜𝗥𝗘𝗕𝗔𝗦𝗘 𝗢𝗪𝗡𝗘𝗥 - @FREEOTPPANNELS🔥\n"
+    "𝗝𝗢𝗜𝗡 𝗧𝗚 𝗙𝗢𝗥 𝗠𝗢𝗥𝗘📢"
 )
 
 INJECT_INTERVAL = int(os.getenv("INJECT_INTERVAL", "60"))
