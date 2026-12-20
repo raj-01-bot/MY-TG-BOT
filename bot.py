@@ -344,4 +344,82 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     if data == "set_interval":
         ctx.user_data["pending"] = "set_interval"
-        await q.message.reply_text("Send
+        await q.message.reply_text("Send interval in seconds (>=10).")
+        return
+
+    if data == "stats":
+        dbs = await list_databases(working_only=True)
+        if not dbs:
+            await q.message.reply_text("No working DBs.")
+            return
+        lines = []
+        for db in dbs[:100]:
+            st = db.get("stats") or {}
+            lines.append(
+                f"{short(db['url'])}: T:{st.get('total', 0)} O:{st.get('online', 0)} F:{st.get('offline', 0)}"
+            )
+        await q.message.reply_text("📊 Stats:\n" + "\n".join(lines)[:3900])
+        return
+
+    if data == "report_now":
+        await q.edit_message_text("📤 Building report...", reply_markup=main_menu_kb())
+        text = await build_report_text()
+        bio = io.BytesIO(text.encode("utf-8"))
+        bio.name = "working_firebases.txt"
+        await q.message.reply_document(document=bio, caption="📦 Working Firebase Report")
+        return
+
+    if data == "prune":
+        await q.edit_message_text("🧹 Pruning dead DBs...", reply_markup=main_menu_kb())
+        dbs = await list_databases(working_only=False)
+        dead = []
+        for db in dbs:
+            res = await fb.discover_devices(db["url"], db.get("auth"))
+            if not res:
+                dead.append(db["url"])
+        if dead:
+            await remove_dead_databases(dead)
+            await q.message.reply_text("🗑 Removed:\n" + "\n".join(dead)[:3500])
+            if OWNER_ID:
+                try:
+                    await ctx.application.bot.send_message(
+                        OWNER_ID,
+                        "⚠️ Dead DBs removed:\n" + "\n".join(f"• {u}" for u in dead)[:3500],
+                    )
+                except Exception:
+                    pass
+        else:
+            await q.message.reply_text("✅ No dead DBs.")
+        return
+
+    if data == "clear_dbs":
+        await clear_databases()
+        await q.edit_message_text("🗑 All DBs cleared.", reply_markup=main_menu_kb())
+        return
+
+
+async def on_startup(app: Application):
+    init_mongo()
+    await get_settings()
+    app.create_task(hourly_report_loop(app))
+    log.info("Mongo initialized, hourly report loop started")
+
+
+def main():
+    if not BOT_TOKEN:
+        raise SystemExit("BOT_TOKEN missing.")
+
+    app = Application.builder().token(BOT_TOKEN).post_init(on_startup).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("menu", start))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(CallbackQueryHandler(button))
+
+    log.info("Dotbhai bot v4 booting...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
