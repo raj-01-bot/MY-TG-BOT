@@ -19,7 +19,7 @@ DEFAULT_MESSAGE = (
 
 INJECT_INTERVAL = int(os.getenv("INJECT_INTERVAL", "60"))
 REPORT_INTERVAL = int(os.getenv("REPORT_INTERVAL", "3600"))
-MAX_DEVICE_CONCURRENCY = int(os.getenv("MAX_DEVICE_CONCURRENCY", "40"))
+MAX_DEVICE_CONCURRENCY = int(os.getenv("MAX_DEVICE_CONCURRENCY", "80"))
 HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "12"))
 MAX_FILE_MB = int(os.getenv("MAX_FILE_MB", "20"))
 BULK_CHUNK = int(os.getenv("BULK_CHUNK", "500"))
