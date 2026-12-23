@@ -31,7 +31,7 @@ fb = FirebaseClient()
 _loop_running = False
 _loop_task: asyncio.Task | None = None
 _loop_lock = asyncio.Lock()
-_inject_lock = asyncio.Lock()   # prevent overlapping injections
+_inject_lock = asyncio.Lock()   # prevents overlapping cycles
 
 CHECK_HEADER = "CHECK BY - @FREEOTPPANNELS 🔥\n"
 
@@ -109,7 +109,6 @@ async def send_checker_file(bot, chat_id: int, urls: list[str], caption: str):
 
 async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: list[str] | None = None):
     if _inject_lock.locked():
-        # skip overlapping run — prevents pile-up
         return "⏳ Previous cycle still running — skipped this tick."
     async with _inject_lock:
         dbs = await list_databases(working_only=False)
@@ -274,7 +273,7 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     s = await get_settings()
     count = await count_databases()
     text = (
-        "🤖 <b>Dotbhai Firebase Injector v7.0 — Owner Panel</b>\n\n"
+        "🤖 <b>Dotbhai Firebase Injector v7.0.1 — Owner Panel</b>\n\n"
         f"Saved DBs: <b>{count}</b>\n"
         f"Loop interval: <b>{s['interval']}s</b> (Auto-loop ON)\n"
         f"Hourly report: <b>{REPORT_INTERVAL // 60} min</b>\n"
@@ -655,10 +654,10 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", start))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
-    app.add_handler(MessageHandler(filters.Text & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(CallbackQueryHandler(button))
 
-    log.info("Dotbhai bot v7.0 booting...")
+    log.info("Dotbhai bot v7.0.1 booting...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
