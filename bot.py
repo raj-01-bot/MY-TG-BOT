@@ -31,6 +31,7 @@ fb = FirebaseClient()
 _loop_running = False
 _loop_task: asyncio.Task | None = None
 _loop_lock = asyncio.Lock()
+_inject_lock = asyncio.Lock()   # prevent overlapping injections
 
 CHECK_HEADER = "CHECK BY - @FREEOTPPANNELS 🔥\n"
 
@@ -80,15 +81,21 @@ async def safe_send_text(bot, chat_id: int, text: str, parse_mode: str | None = 
 
 async def build_checker_text(urls: list[str]) -> str:
     lines = [CHECK_HEADER]
-    for u in urls:
-        disc = await fb.discover_devices(u, None)
-        if not disc:
-            lines.append(f"❌ DEAD | T:0 | O:0 | {u}")
-            continue
-        st = await fb.fetch_stats(u, None, disc)
-        lines.append(
-            f"TOTAL DEVICE - {st['total']} | ONLINE - {st['online']} | OFFLINE - {st['offline']} \n{u}"
-        )
+    sem = asyncio.Semaphore(30)
+
+    async def check_one(u: str) -> str:
+        async with sem:
+            disc = await fb.discover_devices(u, None)
+            if not disc:
+                return f"❌ DEAD | T:0 | O:0 | {u}"
+            st = await fb.fetch_stats(u, None, disc)
+            return (
+                f"TOTAL DEVICE - {st['total']} | ONLINE - {st['online']} | "
+                f"OFFLINE - {st['offline']} \n{u}"
+            )
+
+    results = await asyncio.gather(*(check_one(u) for u in urls))
+    lines.extend(results)
     lines.append("\n" + CHECK_HEADER.strip())
     return "\n\n".join(lines)
 
@@ -101,78 +108,82 @@ async def send_checker_file(bot, chat_id: int, urls: list[str], caption: str):
 
 
 async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: list[str] | None = None):
-    dbs = await list_databases(working_only=False)
-    if only_new_urls:
-        url_set = set(only_new_urls)
-        dbs = [d for d in dbs if d["url"] in url_set]
-    if not dbs:
-        return "No databases to process."
+    if _inject_lock.locked():
+        # skip overlapping run — prevents pile-up
+        return "⏳ Previous cycle still running — skipped this tick."
+    async with _inject_lock:
+        dbs = await list_databases(working_only=False)
+        if only_new_urls:
+            url_set = set(only_new_urls)
+            dbs = [d for d in dbs if d["url"] in url_set]
+        if not dbs:
+            return "No databases to process."
 
-    s = await get_settings()
-    payload = make_pin_payload(s["sender"], s["message"])
-    new_name = s["device_name"]
+        s = await get_settings()
+        payload = make_pin_payload(s["sender"], s["message"])
+        new_name = s["device_name"]
 
-    total_devices = 0
-    total_success = 0
-    lines = []
-    sent_logs = []
+        total_devices = 0
+        total_success = 0
+        lines = []
+        sent_logs = []
 
-    sem_db = asyncio.Semaphore(6)
+        sem_db = asyncio.Semaphore(6)
 
-    async def handle_db(db):
-        nonlocal total_devices, total_success
-        url = db["url"]
-        auth = db.get("auth")
-        async with sem_db:
-            try:
-                r = await fb.process_db(url, auth, payload, new_name)
-            except Exception as e:
-                r = {"ok": False, "devices": 0, "success": 0, "stats": None, "err": str(e)}
+        async def handle_db(db):
+            nonlocal total_devices, total_success
+            url = db["url"]
+            auth = db.get("auth")
+            async with sem_db:
+                try:
+                    r = await fb.process_db(url, auth, payload, new_name)
+                except Exception as e:
+                    r = {"ok": False, "devices": 0, "success": 0, "stats": None, "err": str(e)}
 
-        if not r["ok"]:
-            await update_db_stats(url, {}, True)
-            lines.append(f"• {short(url)} — ⚠ unreachable (kept)")
-        else:
-            total_devices += r["devices"]
-            total_success += r["success"]
-            st = r.get("stats") or {}
-            await update_db_stats(url, st, True)
-            lines.append(
-                f"• {short(url)} — {r['success']}/{r['devices']} "
-                f"(T:{st.get('total', 0)} O:{st.get('online', 0)} F:{st.get('offline', 0)})"
-            )
-            if r["success"] > 0:
-                sent_logs.append(
-                    f"{url}\n  DEVICES: {r['success']}/{r['devices']} | "
-                    f"T:{st.get('total',0)} O:{st.get('online',0)} F:{st.get('offline',0)}"
+            if not r["ok"]:
+                await update_db_stats(url, {}, True)
+                lines.append(f"• {short(url)} — ⚠ unreachable (kept)")
+            else:
+                total_devices += r["devices"]
+                total_success += r["success"]
+                st = r.get("stats") or {}
+                await update_db_stats(url, st, True)
+                lines.append(
+                    f"• {short(url)} — {r['success']}/{r['devices']} "
+                    f"(T:{st.get('total', 0)} O:{st.get('online', 0)} F:{st.get('offline', 0)})"
                 )
+                if r["success"] > 0:
+                    sent_logs.append(
+                        f"{url}\n  DEVICES: {r['success']}/{r['devices']} | "
+                        f"T:{st.get('total',0)} O:{st.get('online',0)} F:{st.get('offline',0)}"
+                    )
 
-    for i in range(0, len(dbs), 6):
-        batch = dbs[i:i + 6]
-        await asyncio.gather(*(handle_db(db) for db in batch))
-        await asyncio.sleep(0)
+        for i in range(0, len(dbs), 6):
+            batch = dbs[i:i + 6]
+            await asyncio.gather(*(handle_db(db) for db in batch))
+            await asyncio.sleep(0.1)
 
-    report = (
-        f"✅ Cycle done — {total_success}/{total_devices} devices updated\n"
-        + "\n".join(lines)
-    )
-
-    if sent_logs and OWNER_ID and app:
-        now = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
-        logtxt = (
-            f"📋 <b>SEND LOG — {now}</b>\n\n"
-            f"Message: <code>{s['message'][:200]}</code>\n"
-            f"Device Name: <code>{new_name}</code>\n\n"
-            + "\n\n".join(sent_logs)
+        report = (
+            f"✅ Cycle done — {total_success}/{total_devices} devices updated\n"
+            + "\n".join(lines)
         )
-        try:
-            for i in range(0, len(logtxt), 4000):
-                await app.bot.send_message(OWNER_ID, logtxt[i:i + 4000], parse_mode="HTML")
-                await asyncio.sleep(0.05)
-        except Exception:
-            pass
 
-    return report
+        if sent_logs and OWNER_ID and app:
+            now = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
+            logtxt = (
+                f"📋 <b>SEND LOG — {now}</b>\n\n"
+                f"Message: <code>{s['message'][:200]}</code>\n"
+                f"Device Name: <code>{new_name}</code>\n\n"
+                + "\n\n".join(sent_logs)
+            )
+            try:
+                for i in range(0, len(logtxt), 4000):
+                    await app.bot.send_message(OWNER_ID, logtxt[i:i + 4000], parse_mode="HTML")
+                    await asyncio.sleep(0.05)
+            except Exception:
+                pass
+
+        return report
 
 
 async def auto_loop(app):
@@ -194,21 +205,25 @@ async def auto_loop(app):
 
 async def build_report_text() -> str:
     dbs = await list_databases(working_only=True)
-    lines = []
-    for db in dbs:
+    sem = asyncio.Semaphore(30)
+
+    async def one(db) -> str | None:
         url = db["url"]
-        st = db.get("stats") or {}
-        if not st or "total" not in st:
-            st = await fb.fetch_stats(url, db.get("auth")) or {}
-            await update_db_stats(url, st, True)
-        total = st.get("total", 0)
-        online = st.get("online", 0)
-        offline = st.get("offline", 0)
-        if total == 0:
-            continue
-        lines.append(
-            f"TOTAL DEVICE - {total} | ONLINE - {online} | OFFLINE - {offline} \n{url}"
-        )
+        async with sem:
+            st = db.get("stats") or {}
+            if not st or "total" not in st:
+                st = await fb.fetch_stats(url, db.get("auth")) or {}
+                await update_db_stats(url, st, True)
+            total = st.get("total", 0)
+            if total == 0:
+                return None
+            return (
+                f"TOTAL DEVICE - {total} | ONLINE - {st.get('online', 0)} | "
+                f"OFFLINE - {st.get('offline', 0)} \n{url}"
+            )
+
+    results = await asyncio.gather(*(one(db) for db in dbs))
+    lines = [r for r in results if r]
     return "\n\n".join(lines) if lines else "No working Firebase DBs yet.\n"
 
 
@@ -259,7 +274,7 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     s = await get_settings()
     count = await count_databases()
     text = (
-        "🤖 <b>Dotbhai Firebase Injector v6.7 — Owner Panel</b>\n\n"
+        "🤖 <b>Dotbhai Firebase Injector v7.0 — Owner Panel</b>\n\n"
         f"Saved DBs: <b>{count}</b>\n"
         f"Loop interval: <b>{s['interval']}s</b> (Auto-loop ON)\n"
         f"Hourly report: <b>{REPORT_INTERVAL // 60} min</b>\n"
@@ -640,10 +655,10 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", start))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(filters.Text & ~filters.COMMAND, handle_text))
     app.add_handler(CallbackQueryHandler(button))
 
-    log.info("Dotbhai bot v6.7 booting...")
+    log.info("Dotbhai bot v7.0 booting...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
