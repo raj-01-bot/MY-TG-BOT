@@ -388,4 +388,169 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 tot = st.get("total", 0)
                 onl = st.get("online", 0)
                 off = st.get("offline", 0)
-                icon = "
+                icon = "✅" if tot > 0 else "⚪"
+                lines.append(f"{icon} {d['url']} T:{tot} O:{onl} F:{off}")
+            await q.message.reply_text((f"📋 DBs ({len(dbs)}):\n" + "\n".join(lines))[:4000])
+            return
+
+        if data == "set_name":
+            ctx.user_data["pending"] = "set_name"
+            return await q.message.reply_text(
+                "Send new device name (or cancel):", reply_markup=cancel_kb()
+            )
+        if data == "set_sender":
+            ctx.user_data["pending"] = "set_sender"
+            return await q.message.reply_text(
+                "Send new sender name (or cancel):", reply_markup=cancel_kb()
+            )
+        if data == "set_msg":
+            ctx.user_data["pending"] = "set_msg"
+            return await q.message.reply_text(
+                "Send new message body (or cancel):", reply_markup=cancel_kb()
+            )
+        if data == "set_interval":
+            ctx.user_data["pending"] = "set_interval"
+            return await q.message.reply_text(
+                "Send interval in seconds (>=10) or cancel:", reply_markup=cancel_kb()
+            )
+
+        if data == "cancel_change":
+            ctx.user_data.pop("pending", None)
+            await q.message.reply_text(
+                "❌ Change cancelled. Nothing saved.", reply_markup=main_menu_kb()
+            )
+            return
+
+        if data == "history":
+            hist = await list_history(limit=15)
+            if not hist:
+                return await q.message.reply_text("📜 No history yet.")
+            lines = []
+            kb_rows = []
+            for i, h in enumerate(hist):
+                field = h.get("field")
+                val = str(h.get("value", ""))[:80].replace("\n", " ⏎ ")
+                ts = h.get("archived_at")
+                ts_str = ts.strftime("%d-%m %H:%M") if ts else ""
+                lines.append(f"[{i+1}] {field} ({ts_str}): {val}")
+                kb_rows.append([
+                    InlineKeyboardButton(
+                        f"♻️ Restore {i+1}: {field}",
+                        callback_data=f"restore_{h['_id']}"
+                    )
+                ])
+            kb_rows.append([InlineKeyboardButton("🔙 Back to Menu", callback_data="back_menu")])
+            await q.message.reply_text(
+                "📜 <b>Preset History (latest 15)</b>\n\n" + "\n".join(lines),
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(kb_rows),
+            )
+            return
+
+        if data.startswith("restore_"):
+            hid = data.replace("restore_", "")
+            doc = await restore_history(hid)
+            if not doc:
+                return await q.message.reply_text("❌ Not found.")
+            await q.message.reply_text(
+                f"♻️ Restored {doc['field']} to old value (current saved to history).",
+                reply_markup=main_menu_kb(),
+            )
+            return
+
+        if data == "back_menu":
+            await q.edit_message_text("Main menu:", reply_markup=main_menu_kb())
+            return
+
+        if data == "stats":
+            async def _bg_stats():
+                dbs = await list_databases(working_only=True)
+                if not dbs:
+                    await ctx.application.bot.send_message(q.message.chat_id, "No working DBs.")
+                    return
+                lines = []
+                for db in dbs[:100]:
+                    st = db.get("stats") or {}
+                    lines.append(
+                        f"{short(db['url'])}: T:{st.get('total', 0)} O:{st.get('online', 0)} F:{st.get('offline', 0)}"
+                    )
+                await safe_send_text(
+                    ctx.application.bot, q.message.chat_id,
+                    ("📊 Stats:\n" + "\n".join(lines))[:4000]
+                )
+            asyncio.create_task(_bg_stats())
+            return
+
+        if data == "report_now":
+            await q.edit_message_text("📤 Building report...", reply_markup=main_menu_kb())
+            async def _bg_report():
+                await send_report_doc(ctx.application, q.message.chat_id, "📦 Working Firebase Report")
+            asyncio.create_task(_bg_report())
+            return
+
+        if data == "prune":
+            await q.edit_message_text("🧹 Pruning dead DBs...", reply_markup=main_menu_kb())
+            async def _bg_prune():
+                dbs = await list_databases(working_only=False)
+                dead = []
+                for db in dbs:
+                    disc = await fb.discover_devices(db["url"], db.get("auth"))
+                    if not disc:
+                        dead.append(db["url"])
+                if dead:
+                    await remove_dead_databases(dead)
+                    await safe_send_text(
+                        ctx.application.bot, q.message.chat_id,
+                        "🗑 Removed:\n" + "\n".join(dead)
+                    )
+                    if OWNER_ID:
+                        await ctx.application.bot.send_message(
+                            OWNER_ID,
+                            "⚠️ Dead DBs removed:\n" + "\n".join(f"• {u}" for u in dead)[:3500],
+                        )
+                else:
+                    await ctx.application.bot.send_message(q.message.chat_id, "✅ No dead DBs.")
+            asyncio.create_task(_bg_prune())
+            return
+
+        if data == "clear_dbs":
+            await clear_databases()
+            await q.edit_message_text("🗑 All DBs cleared.", reply_markup=main_menu_kb())
+            return
+    except Exception as e:
+        log.exception("button error: %s", e)
+        try:
+            await q.message.reply_text(f"❌ Error: {e}")
+        except Exception:
+            pass
+
+
+async def on_startup(app: Application):
+    global _loop_running, _loop_task
+    init_mongo()
+    await get_settings()
+    app.create_task(hourly_report_loop(app))
+    async with _loop_lock:
+        if not _loop_running:
+            _loop_running = True
+            _loop_task = asyncio.create_task(auto_loop(app))
+    log.info("Mongo initialized, hourly report + auto loop started")
+
+
+def main():
+    if not BOT_TOKEN:
+        raise SystemExit("BOT_TOKEN missing.")
+
+    app = Application.builder().token(BOT_TOKEN).post_init(on_startup).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("menu", start))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(CallbackQueryHandler(button))
+
+    log.info("Dotbhai bot v6.5 booting...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
