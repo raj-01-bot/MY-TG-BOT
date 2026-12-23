@@ -69,18 +69,15 @@ def cancel_kb():
     ])
 
 
-async def safe_send_text(bot, chat_id: int, text: str):
+async def safe_send_text(bot, chat_id: int, text: str, parse_mode: str | None = None):
     for i in range(0, len(text), 4000):
         try:
-            await bot.send_message(chat_id, text[i:i + 4000])
+            await bot.send_message(chat_id, text[i:i + 4000], parse_mode=parse_mode)
             await asyncio.sleep(0.05)
         except Exception as e:
             log.warning("safe_send_text: %s", e)
 
 
-# ─────────────────────────────────────────────
-# CHECKER (users + owner forward)
-# ─────────────────────────────────────────────
 async def build_checker_text(urls: list[str]) -> str:
     lines = [CHECK_HEADER]
     for u in urls:
@@ -103,9 +100,6 @@ async def send_checker_file(bot, chat_id: int, urls: list[str], caption: str):
     await bot.send_document(chat_id=chat_id, document=bio, caption=caption)
 
 
-# ─────────────────────────────────────────────
-# CORE CYCLE
-# ─────────────────────────────────────────────
 async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: list[str] | None = None):
     dbs = await list_databases(working_only=False)
     if only_new_urls:
@@ -149,7 +143,8 @@ async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: li
             )
             if r["success"] > 0:
                 sent_logs.append(
-                    f"{url}\n  DEVICES: {r['success']}/{r['devices']} | T:{st.get('total',0)} O:{st.get('online',0)} F:{st.get('offline',0)}"
+                    f"{url}\n  DEVICES: {r['success']}/{r['devices']} | "
+                    f"T:{st.get('total',0)} O:{st.get('online',0)} F:{st.get('offline',0)}"
                 )
 
     for i in range(0, len(dbs), 6):
@@ -162,17 +157,18 @@ async def inject_all_once(notify_dead: bool = False, app=None, only_new_urls: li
         + "\n".join(lines)
     )
 
-    # Owner logs for every DB where send happened
     if sent_logs and OWNER_ID and app:
         now = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
         logtxt = (
             f"📋 <b>SEND LOG — {now}</b>\n\n"
-            f"Message: {s['message'][:200]}\n"
-            f"Device Name: {new_name}\n\n"
+            f"Message: <code>{s['message'][:200]}</code>\n"
+            f"Device Name: <code>{new_name}</code>\n\n"
             + "\n\n".join(sent_logs)
         )
         try:
-            await safe_send_text(app.bot, OWNER_ID, logtxt[:4000])
+            for i in range(0, len(logtxt), 4000):
+                await app.bot.send_message(OWNER_ID, logtxt[i:i + 4000], parse_mode="HTML")
+                await asyncio.sleep(0.05)
         except Exception:
             pass
 
@@ -250,13 +246,9 @@ async def add_urls_async(urls):
     return added, max(0, len(urls) - added)
 
 
-# ─────────────────────────────────────────────
-# HANDLERS
-# ─────────────────────────────────────────────
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if OWNER_ID and uid != OWNER_ID:
-        # Normal user: checker mode
         return await update.message.reply_text(
             "🔍 <b>Firebase Checker</b>\n\n"
             "Send raw Firebase URLs, .txt or .zip.\n"
@@ -267,7 +259,7 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     s = await get_settings()
     count = await count_databases()
     text = (
-        "🤖 <b>Dotbhai Firebase Injector v6.6 — Owner Panel</b>\n\n"
+        "🤖 <b>Dotbhai Firebase Injector v6.7 — Owner Panel</b>\n\n"
         f"Saved DBs: <b>{count}</b>\n"
         f"Loop interval: <b>{s['interval']}s</b> (Auto-loop ON)\n"
         f"Hourly report: <b>{REPORT_INTERVAL // 60} min</b>\n"
@@ -291,7 +283,6 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 ctx.application.bot, update.message.chat_id, urls,
                 f"✅ Checked {len(urls)} DB(s)\n{CHECK_HEADER.strip()}"
             )
-            # Forward to owner + auto-add + pin all
             if OWNER_ID:
                 await send_checker_file(
                     ctx.application.bot, OWNER_ID, urls,
@@ -310,7 +301,6 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await msg.edit_text(f"❌ Error: {e}")
         return
 
-    # Owner flow
     try:
         mode = ctx.user_data.get("pending")
         if mode == "set_name":
@@ -653,7 +643,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(CallbackQueryHandler(button))
 
-    log.info("Dotbhai bot v6.6 booting...")
+    log.info("Dotbhai bot v6.7 booting...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
